@@ -1,4 +1,4 @@
-import {translations,forget} from './translation.js?v=8'
+import {translations,forget} from './translation.js?v=9'
 import icons from './icons.js'
 import {read,split} from './read.js'
 const $=q=>document.querySelector(q),main=$('main'),dialog=$('dialog'),file=$('input'),audio=$('audio')
@@ -146,6 +146,106 @@ function refresh(){
 }
 let waiting=false,playing=false,seq=0,worker,serial=0,pending=new Map(),clips=new Map(),url,speech,exporting=0
 const status=s=>{if($('.status'))$('.status').textContent=s}
+const native=window.Capacitor?.Plugins?.SoriAudio
+if(native)document.addEventListener('click',async e=>{
+ const link=e.target.closest('a[download]')
+ if(!link?.href.startsWith('blob:'))return
+ e.preventDefault()
+ try{
+  const blob=await (await fetch(link.href)).blob()
+  const step=384*1024
+  for(let i=0;i<blob.size;i+=step){
+   const data=await encode(blob.slice(i,i+step))
+   await native.send({kind:'export',data,name:link.download,first:i===0,last:i+step>=blob.size})
+  }
+ }catch{note('파일을 저장하지 못했습니다. 저장 공간을 확인해 주세요.')}
+},true)
+const send=(kind,data={})=>native?.send({kind,...data}).catch(e=>{console.warn(e);note('백그라운드 기능을 시작하지 못했습니다.')})
+try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch{}
+let stream
+function config(){
+ return {id:seq,rate:pref.rate,until,fade:!!pref.fade,pauseMT:!!pref.pauseMT}
+}
+function expire(){
+ if(!until||Date.now()<until)return false
+ until=0
+ if(pref.pauseMT)mt.pause()
+ stop();note('수면 타이머가 종료되었습니다.')
+ return true
+}
+function checkSleep(){
+ if(!b||expire())return
+ audio.volume=until&&pref.fade?Math.min(1,Math.max(0,(until-Date.now())/600000)):1
+ if(until)refresh()
+}
+function sleepMenu(){
+ sheet('수면 타이머',[15,30,60].map(n=>action('sleep:'+n,'timer',n+'분 후')).join('')+
+ action('sleep:end','moon','이번 장이 끝날 때')+action('sleep:0','x','해제')+
+ action('toggle:fade',pref.fade?'check':'','마지막 10분간 음량 줄이기 '+(pref.fade?'켜짐':'꺼짐'))+
+ action('toggle:pauseMT',pref.pauseMT?'check':'','종료 시 번역도 일시정지 '+(pref.pauseMT?'켜짐':'꺼짐'))+
+ (!native?'<p class="soft">잠금 중에는 브라우저가 타이머나 번역을 멈출 수 있습니다. AI 음성으로 아래 구간을 미리 만들어 들을 수 있습니다. 준비가 끝날 때까지 화면을 켜 두세요.</p>'+[15,30,60].map(n=>action('reserve:'+n,'audio-lines',n+'분 분량 준비 후 듣기')).join(''):''))
+}
+async function reserve(minutes){
+ stop()
+ if(pref.voice==='device')return voiceMenu()
+ const id=seq,first=b.pos,parts=[],limit=minutes*60*12000*pref.rate
+ let bytes=0
+ sheet('잠금 재생 준비','<p id="buffer"></p>'+action('close','x','취소'))
+ try{
+  for(let i=first;i<b.rows.length&&bytes<limit;i++){
+   $('#buffer').textContent=Math.floor(bytes/limit*100)+'% · '+parts.length+'문장 · 첫 실행 시 음성 모델을 받습니다.'
+   const part=await clip(i)
+   if(id!==seq||!dialog.open||!$('#buffer'))return
+   parts.push(part);bytes+=part.size
+  }
+  const packed=pack(first,parts)
+  if(bytes>limit)packed.blob=packed.blob.slice(0,limit,'audio/mpeg')
+  packed.offsets=packed.offsets.map(x=>x*bytes/packed.blob.size)
+  sheet('재생 준비 완료','<p>준비한 구간이 끝나면 멈춥니다. 속도를 바꾸면 재생 시간도 달라집니다.</p><button id="listenReady">듣기</button>')
+  $('#listenReady').onclick=()=>{dialog.close();if(id!==seq)return;until=0;chapterStop=false;unlock();play({packed,reserved:true})}
+ }catch(e){if(id===seq&&dialog.open)sheet('준비 실패',esc(e.message))}
+}
+function encode(blob){
+ return new Promise((ok,no)=>{
+  const reader=new FileReader()
+  reader.onload=()=>ok(reader.result.split(',')[1])
+  reader.onerror=no
+  reader.readAsDataURL(blob)
+ })
+}
+async function fill(q){
+ if(!q||q.busy||q.id!==seq||!playing)return
+ q.busy=true
+ try{
+  while(q.id===seq&&playing&&q.next<b.rows.length&&q.next<=b.pos+30){
+   const first=q.next
+   if(chapterStop&&first>=b.chapters[chap()+1]?.[0])break
+   const end=batchEnd(first,q.started&&first-b.pos<=3?1:3)
+   const batch=await produce(q.id,{first,end,parts:[]},!q.started)
+   if(!batch||q.id!==seq)return
+   const data=await encode(batch.blob)
+   if(q.id!==seq||expire())return
+   await native.send({kind:'add',id:q.id,first,offsets:batch.offsets,data})
+   if(q.id!==seq)return
+   q.started=true;q.next=end;status('')
+  }
+ }catch(e){if(q.id===seq){stop();sheet('낭독 준비 실패',esc(e.message))}}
+ finally{q.busy=false}
+}
+native?.addListener('state',s=>{
+ if(s.event==='pauseMT'){mt.pause();return}
+ if(!stream||s.id!==seq||!b)return
+ if(s.pos>=0&&s.pos<b.rows.length&&s.pos!==b.pos){b.pos=s.pos;position()}
+ if(s.event==='sleep'){until=0;if(pref.pauseMT)mt.pause();stop();note('수면 타이머가 종료되었습니다.');return}
+ if(s.event==='error'){stop();note('재생을 중단했습니다. 다시 시작해 주세요.');return}
+ if(s.event==='drained'&&s.pos+1===stream.next&&!stream.busy){
+  if(stream.next>=b.rows.length||chapterStop&&stream.next===b.chapters[chap()+1]?.[0])return finish()
+ }
+ if(typeof s.playing==='boolean'&&playing!==s.playing){playing=s.playing;refresh()}
+ fill(stream)
+})
+
+
 function reset(){
  worker?.terminate();worker=null;for(let job of pending.values())job.reject(Error('취소됨'));pending.clear();clips.clear()
 }
@@ -216,15 +316,16 @@ async function bundle(id,queued){
  const {offsets,end}=batch
  let index=0
  audio.ontimeupdate=()=>{
-  if(seq!==id||!audio.duration)return
+  if(seq!==id||expire()||!audio.duration)return
   const ratio=audio.currentTime/audio.duration
   let n=0
   while(n+1<offsets.length&&ratio>=offsets[n])n++
   if(index!==n){index=n;b.pos=first+n;position()}
-  if(!nextBatch)prepareNext(id,end)
+  if(!queued?.reserved&&!nextBatch)prepareNext(id,end)
  }
  audio.onended=()=>{
   if(seq!==id)return
+ if(queued?.reserved){b.pos=end-1;stop();position();if(pref.pauseMT)mt.pause();status('준비한 구간이 끝났습니다.');return}
   b.pos=end-1
   finish(nextBatch?.first===end?nextBatch:{first:end,parts:[]})
  }
@@ -232,6 +333,8 @@ async function bundle(id,queued){
 }
 
 function stop(){
+ if(stream){send('clear',{id:seq});stream=null}
+ if(!native&&navigator.mediaSession)navigator.mediaSession.playbackState='paused'
  seq++;waiting=false;nextBatch=null;playing=false;audio.pause();audio.onended=null;audio.onerror=null;audio.ontimeupdate=null
  if(speech){speech.onend=null;speech.onerror=null;window.speechSynthesis?.cancel();speech=null}
  if(url){URL.revokeObjectURL(url);url=null}
@@ -246,19 +349,26 @@ function finish(queued){
   else{stop();status('이어서 번역을 눌러 주세요.')}
   return
  }
- if(b.pos+1>=b.rows.length){stop();b.done=true;save(b);status('끝까지 들었습니다.');return}
+ if(b.pos+1>=b.rows.length){if(chapterStop&&pref.pauseMT)mt.pause();chapterStop=false;stop();b.done=true;save(b);status('끝까지 들었습니다.');return}
  const halt=chapterStop&&b.chapters[chap()+1]?.[0]===b.pos+1
- if(halt)chapterStop=false
+ if(halt){chapterStop=false;if(pref.pauseMT)mt.pause()}
  stop();b.pos++;b.done=false;position();if(!halt)play(queued)
 }
 function unlock(){
- if(pref.voice==='device')return
+ if(native||pref.voice==='device')return
  audio.src='data:audio/wav;base64,UklGRiwAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQgAAAAAAAAAAAAAAA=='
  audio.play().catch(()=>{})
 }
 async function play(queued){
  if(b.done)return jump(0,true)
  const id=++seq;playing=true;refresh()
+ if(expire())return
+ if(native&&pref.voice!=='device'){
+  stream={id,next:b.pos}
+  try{await native.send({kind:'start',title:b.title,...config()});if(seq===id)await fill(stream)}
+  catch(e){if(id===seq){stop();note(e.message)}}
+  return
+ }
  if('mediaSession' in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:b.title,artist:'소리책'})
  if(pref.voice==='device'){
  if(!window.speechSynthesis){stop();return note('기기 음성을 사용할 수 없습니다.')}
@@ -267,12 +377,12 @@ async function play(queued){
  }
  let ready=false
  try{
- const batch=await bundle(id,queued);if(id!==seq)return
- ready=true
+ const batch=await bundle(id,queued);if(id!==seq||expire())return
+ checkSleep();ready=true
  status('');audio.src=url=URL.createObjectURL(batch.blob);audio.playbackRate=pref.rate
  audio.onerror=()=>{if(id===seq)playbackError()}
  await audio.play()
- if(id===seq)prepareNext(id,batch.end)
+ if(id===seq){if(navigator.mediaSession)navigator.mediaSession.playbackState='playing';if(!queued?.reserved)prepareNext(id,batch.end)}
  }catch(e){if(id!==seq)return;stop();if(e.name==='NotAllowedError'){status('재생을 한 번 더 눌러 주세요.');return}if(ready)return playbackError();reset();sheet('음성을 만들지 못했습니다','<p>연결과 기기 메모리를 확인하거나 기기 음성으로 들어 보세요.</p><small>'+esc(e.message.slice(0,130))+'</small>'+action('voice','volume-2','음성 변경','main'))}
 }
 function playbackError(){
@@ -280,6 +390,7 @@ function playbackError(){
  sheet('브라우저에서 재생하지 못했습니다','<p>음성 파일은 생성됐습니다. MP3를 저장해 다른 앱에서 듣거나 기기 음성을 선택하세요.</p>'+action('mp3','download','MP3 저장','main')+action('pick:device','volume-2','기기 음성으로 변경'))
 }
 function start(){
+ if(stream?.started&&!waiting){send('toggle',{id:seq});return}
  if(playing){stop();return}
  if(pref.voice.includes('_')&&/[가-힣]/.test(b.rows.slice(b.pos,b.pos+4).join('')))return sheet('영어 전용 음성입니다','<p>한국어는 Supertonic이나 기기 음성을 선택하세요.</p>'+action('voice','volume-2','음성 변경'))
  if(pref.voice!=='device'&&!get(engine(pref.voice),false))return sheet('첫 음성 준비','<p>'+engine(pref.voice)+' 모델 약 '+(pref.voice.includes('_')?'90':'400')+' MB를 기기에 내려받습니다. Wi-Fi를 권장합니다.</p><p class="soft">본문은 전송하지 않습니다. 기기 성능에 따라 처음에 시간이 걸릴 수 있습니다.</p>'+action('accept','download','다운로드 후 듣기','main')+action('voice','volume-2','다른 음성 선택'))
@@ -366,7 +477,9 @@ document.addEventListener('click',async e=>{
  if(a==='font')return sheet('글자와 글꼴','<div class="row">'+[15,17,19,22,25].map(n=>action('size:'+n,'',n+'',n===pref.font?'quiet':'')).join('')+'</div>'+action('family:sans','','고딕체',!pref.serif?'quiet':'')+action('family:serif','','명조체',pref.serif?'quiet':'')+action('theme','moon','테마 전환'))
  if(a==='toc')return sheet('목차',b.chapters.map(([n,s],i)=>action('jump:'+n,'',s,i===chap()?'quiet':'')).join(''))
  if(a==='speed')return sheet('재생 속도',[.5,.75,1,1.15,1.25,1.5,1.75,2,2.5,3].map(n=>action('rate:'+n,'',n+'×',n===pref.rate?'quiet':'')).join(''))
- if(a==='timer')return sheet('수면 타이머',[15,30,60].map(n=>action('sleep:'+n,'timer',n+'분 후')).join('')+action('sleep:end','moon','이번 장이 끝날 때')+action('sleep:0','x','해제'))
+ if(a==='timer')return sleepMenu()
+ if(a==='toggle'){pref[v]=!pref[v];options();if(stream)send('config',config());checkSleep();return sleepMenu()}
+ if(a==='reserve')return reserve(+v)
  if(a==='mp3'){
  stop()
  if(pref.voice==='device')return sheet('AI 음성을 선택하세요',action('voice','audio-lines','음성 선택'))
@@ -383,7 +496,7 @@ document.addEventListener('click',async e=>{
  case 'theme':pref.dark=!pref.dark;options();break
  case 'pick':{let run=playing;stop();if(engine(pref.voice)!==engine(v))reset();pref.voice=v;options();if(run)start();break}
  case 'size':case 'family':if(a==='size')pref.font=+v;else pref.serif=v==='serif';options();if(b)position();break
- case 'rate':pref.rate=+v;audio.playbackRate=+v;options();if(speech)jump(b.pos);break
+ case 'rate':pref.rate=+v;if(stream)send('config',config());audio.playbackRate=+v;options();if(speech)jump(b.pos);break
  case 'clear':reset();await caches.delete('sori-model-3');set('Supertonic 3',false);note('모델 캐시를 지웠습니다.');break
  case 'play':start();break
  case 'prev':jump(b.pos-1);break
@@ -392,13 +505,19 @@ document.addEventListener('click',async e=>{
  case 'nextchapter':if(chap()+1<b.chapters.length)jump(b.chapters[chap()+1][0]);else note('마지막 장입니다.');break
  case 'jump':jump(+v);break
  case 'mark':{let on=b.marks.includes(b.pos);b.marks=on?b.marks.filter(i=>i!==b.pos):[...b.marks,b.pos];position();note(on?'책갈피를 뺐습니다.':'책갈피를 저장했습니다.');break}
- case 'sleep':chapterStop=v==='end';until=+v?Date.now()+v*60000:0;refresh();break
+ case 'sleep':chapterStop=v==='end';until=+v?Date.now()+v*60000:0
+ if(stream&&chapterStop)jump(b.pos)
+ else if(stream)send('config',config())
+ checkSleep();refresh();break
  }
 })
-setInterval(()=>{if(until&&b){if(until<=Date.now()){until=0;stop();note('수면 타이머가 종료되었습니다.')}else refresh()}},1000)
+setInterval(()=>{if(until)checkSleep()},1000)
+ document.addEventListener('visibilitychange',checkSleep)
+ window.addEventListener('pageshow',checkSleep)
+ if(!native)
 for(const [event,fn] of Object.entries({play:()=>!playing&&start(),pause:stop,nexttrack:()=>jump(b.pos+1),previoustrack:()=>jump(b.pos-1)}))try{navigator.mediaSession.setActionHandler(event,()=>b&&fn())}catch{}
 options()
 init().catch(e=>{main.textContent='브라우저 저장소를 열 수 없습니다. '+e.message})
-if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{})
+if(!native&&'serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{})
 
 

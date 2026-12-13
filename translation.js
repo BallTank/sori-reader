@@ -79,7 +79,16 @@ export function translations({sheet,esc,dialog,action,publish,update,finalize,re
  let source,job,active,viewBook,compareIndex=0
  const show=(title,body)=>sheet(title,'<section class="mt">'+body+'</section>')
  function abort(){
-  if(active){const prev=active;active=null;prev.engine?.close()}
+  if(active){background(false,active.saving?100:0);const prev=active;active=null;prev.engine?.close()}
+ }
+ function background(on,progress=0){
+  window.Capacitor?.Plugins?.SoriAudio?.send({kind:'translation',on,progress}).catch(()=>note('백그라운드 번역을 시작하지 못했습니다.'))
+ }
+ function pause(){
+  if(!active||active.saving)return
+  const draft=find(active.j.result)
+  abort();if(draft)update(draft)
+  if(dialog.open&&$('#mt-progress'))dialog.close()
  }
  const running=id=>active?.j.id===id
  const menu=x=>x.draft?action('translate:'+x.id,'audio-lines',running(x.translation.source)?'번역 진행 보기':'이어서 번역','quiet')+action('compare:'+x.id,'book-audio','원문과 번역문 비교'):x.translation?
@@ -159,6 +168,7 @@ export function translations({sheet,esc,dialog,action,publish,update,finalize,re
   if(active)return monitor()
   const task=active={book:source,j:job},book=source,j=job
   const total=j.end-j.start
+  background(true)
   monitor()
   const report=t=>{if(active===task){task.message=t;paint(task)}}
   let draft=find(j.result)
@@ -195,6 +205,7 @@ export function translations({sheet,esc,dialog,action,publish,update,finalize,re
      j.done=rows.length
      await checkpoint(j,rows)
      if(active!==task)return
+     background(true,Math.floor(j.done*100/total))
      task.message=names[j.mode]+' · 기기에 저장됨'
      sync()
     }
@@ -255,5 +266,5 @@ export function translations({sheet,esc,dialog,action,publish,update,finalize,re
   const target=e.target.closest('[data-mt]')
   if(target)click(target.dataset.mt).catch(err=>show('저장 공간을 확인하세요','<p>'+esc(err.message)+'</p>'))
  })
- return {restore,running,menu,setup:book=>setup(book.draft?find(book.translation.source):book).catch(e=>note(e.message)),save:saveEpub,compare(book){viewBook=book;compareIndex=book.pos;compare()}}
+ return {pause,restore,running,menu,setup:book=>setup(book.draft?find(book.translation.source):book).catch(e=>note(e.message)),save:saveEpub,compare(book){viewBook=book;compareIndex=book.pos;compare()}}
 }

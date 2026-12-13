@@ -1,4 +1,4 @@
-const version='sori-app-8'
+const version='sori-app-9'
 // Android Web Share Target. Consume the POST locally without forwarding it.
 self.addEventListener('fetch',e=>{
  if(e.request.method!=='POST'||e.request.url!==new URL('receive',self.registration.scope).href)return
@@ -18,7 +18,7 @@ self.addEventListener('fetch',e=>{
   return Response.redirect(dest.href,303)
  })())
 })
-self.addEventListener('install',e=>e.waitUntil(caches.open(version).then(c=>c.addAll(['./','index.html','app.js?v=8','translation.js?v=8','epub.js','mobile.js','gemma.js','icons.js','style.css?v=8','scene.svg','read.js','voice.js','icon192.png','icon512.png','manifest.webmanifest','vendor/lamejs.js','vendor/helper.js','vendor/ort.wasm.min.mjs','vendor/ort-wasm-simd-threaded.mjs','vendor/ort-wasm-simd-threaded.wasm','vendor/kokoro.web.js','vendor/zip.js','vendor/mobi.js','vendor/pdf.min.mjs','vendor/pdf.worker.min.mjs'].map(path=>new Request(path,{cache:'reload'})))).then(()=>self.skipWaiting())))
+self.addEventListener('install',e=>e.waitUntil(caches.open(version).then(c=>c.addAll(['./','index.html','app.js?v=9','translation.js?v=9','epub.js','mobile.js','gemma.js','icons.js','style.css?v=9','scene.svg','read.js','voice.js','icon192.png','icon512.png','manifest.webmanifest','vendor/lamejs.js','vendor/helper.js','vendor/ort.wasm.min.mjs','vendor/ort-wasm-simd-threaded.mjs','vendor/ort-wasm-simd-threaded.wasm','vendor/kokoro.web.js','vendor/zip.js','vendor/mobi.js','vendor/pdf.min.mjs','vendor/pdf.worker.min.mjs'].map(path=>new Request(path,{cache:'reload'})))).then(()=>self.skipWaiting())))
 self.addEventListener('activate',e=>e.waitUntil((async()=>{for(const k of await caches.keys())if(k.startsWith('sori-app-')&&k!==version)await caches.delete(k);await clients.claim()})()))
 self.addEventListener('fetch',e=>{
  const req=e.request

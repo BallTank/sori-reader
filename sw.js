@@ -1,4 +1,4 @@
-const version='sori-app-4'
+const version='sori-app-5'
 // Android Web Share Target. Consume the POST locally without forwarding it.
 self.addEventListener('fetch',e=>{
  if(e.request.method!=='POST'||e.request.url!==new URL('receive',self.registration.scope).href)return

@@ -105,11 +105,11 @@ function clip(i){
  promise.catch(()=>{if(clips.get(key)===promise)clips.delete(key)});return promise
 }
 const clipKey=i=>b.id+'-'+i+'-'+pref.voice
-const batchSize=30
+const startupSize=3, batchSize=30
 let nextBatch=null
-function batchEnd(first){
+function batchEnd(first,size=batchSize){
  const boundary=b.chapters.find(([i])=>i>first)?.[0]??b.rows.length
- return Math.min(first+batchSize,boundary)
+ return Math.min(first+size,boundary)
 }
 function pack(first,parts){
  const blob=new Blob(parts,{type:'audio/mpeg'})
@@ -149,7 +149,7 @@ async function bundle(id,queued){
    batch=pack(first,[part])
   }else batch=pack(first,queued.parts)
  }
- if(!batch)batch=await produce(id,{first,end:batchEnd(first),parts:[]},true)
+ if(!batch)batch=await produce(id,{first,end:batchEnd(first,startupSize),parts:[]},true)
  if(seq!==id)return
  const {offsets,end}=batch
  let index=0

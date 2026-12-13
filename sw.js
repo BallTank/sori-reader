@@ -1,0 +1,4 @@
+const version='sori-app-1'
+self.addEventListener('install',e=>e.waitUntil(caches.open(version).then(c=>c.addAll(['./','index.html','app.js','icons.js','style.css','scene.svg','read.js','voice.js','icon192.png','icon512.png','manifest.webmanifest','vendor/lamejs.js','vendor/helper.js','vendor/ort.wasm.min.mjs','vendor/ort-wasm-simd-threaded.mjs','vendor/ort-wasm-simd-threaded.wasm','vendor/kokoro.web.js','vendor/zip.js','vendor/mobi.js','vendor/pdf.min.mjs','vendor/pdf.worker.min.mjs'])).then(()=>self.skipWaiting())))
+self.addEventListener('activate',e=>e.waitUntil((async()=>{for(const k of await caches.keys())if(k.startsWith('sori-app-')&&k!==version)await caches.delete(k);await clients.claim()})()))
+self.addEventListener('fetch',e=>{if(e.request.method==='GET'&&e.request.url.startsWith(self.registration.scope))e.respondWith(caches.open(version).then(async c=>await c.match(e.request)||fetch(e.request)))})

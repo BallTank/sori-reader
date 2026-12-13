@@ -1,4 +1,4 @@
-import {translations,forget} from './translation.js'
+import {translations,forget} from './translation.js?v=8'
 import icons from './icons.js'
 import {read,split} from './read.js'
 const $=q=>document.querySelector(q),main=$('main'),dialog=$('dialog'),file=$('input'),audio=$('audio')
@@ -10,7 +10,7 @@ const voices={F1:'여성 1',F2:'여성 2',F3:'여성 3',F4:'여성 4',F5:'여성
 const engine=v=>v==='device'?'기기 음성':v.includes('_')?'Kokoro':'Supertonic 3'
 const note=t=>{clearTimeout(toastId);$('#toast').textContent=t;toastId=setTimeout(()=>$('#toast').textContent='',3800)}
 function sheet(title,h){dialog.innerHTML='<div class="space"><h2>'+esc(title)+'</h2>'+btn('close','x','닫기','x')+'</div>'+h;if(!dialog.open)dialog.showModal();dialog.scrollTop=0}
-const mt=translations({sheet,esc,dialog,action,add,home,reset,find:id=>books.find(x=>x.id===id),openBook,note})
+const mt=translations({sheet,esc,dialog,action,publish,update,finalize,removeDraft,early,find:id=>books.find(x=>x.id===id),openBook,note})
 const save=book=>{const {id,pos,marks,time,done,title}=book;set(id,{pos,marks,time,done,title})}
 function write(book,del=false){return new Promise((ok,no)=>{let t=db.transaction('books','readwrite'),s=t.objectStore('books');if(del)s.delete(book.id);else s.put(book);t.oncomplete=ok;t.onabort=()=>no(t.error)})}
 async function add(obj,id=crypto.randomUUID()){
@@ -24,6 +24,7 @@ async function init(){
  if(!get('sample',false)){
  await add({title:'호숫가의 작은 집',author:'소리책 편집실',ext:'샘플',...split('1장 저녁의 호수\n해가 산 너머로 기울자 호수에 두 번째 하늘이 열렸다. 나는 노를 걷고 물결이 잦아들 때까지 기다렸다. 저 멀리 작은 집 창문에 주황빛 불이 들어왔다.\n할머니는 저녁마다 저 불을 켜 두셨다. 길을 잃은 배가 한 척이라도 있을지 모르니까.\n2장 돌아오는 길\n나무 계단을 밟자 익숙한 삐걱임이 났다. 식탁 위에는 아직 따뜻한 차가 두 잔 놓여 있었다.\n어서 오렴. 오늘은 네가 읽어 줄 차례란다.')},'sample')
  set('sample',true)}
+ await mt.restore().catch(()=>note('이전 번역을 복원하지 못했습니다.'))
  home()
  const shared=new URL(location.href).searchParams.get('share')
  if(shared){
@@ -39,7 +40,65 @@ async function init(){
   }catch{note('공유 파일을 열 수 없습니다. 책 추가에서 선택해 주세요.')}
  }
 }
-function progress(x){return x.done?100:Math.floor(x.pos/x.rows.length*100)}
+function publish(draft){
+ const prev=get(draft.id,{})
+ Object.assign(draft,prev)
+ draft.pos=Math.min(draft.rows.length-1,draft.pos)
+ draft.done=false
+ books.unshift(draft)
+ if($('#list'))library($('#query')?.value)
+}
+async function finalize(draft){
+ const complete={...draft}
+ delete complete.draft
+ await write(complete)
+ delete draft.draft
+ if($('#list'))library($('#query')?.value)
+}
+function removeDraft(id){
+ if(!findDraft(id))return
+ books=books.filter(x=>x.id!==id)
+ store.removeItem(key+id)
+ if(b?.id===id)home()
+ else if($('#list'))library($('#query')?.value)
+}
+function findDraft(id){return books.find(x=>x.id===id&&x.draft)}
+function draftLabel(x){return (mt.running(x.translation.source)?'번역 중 ':'재개 ')+Math.floor(100*x.rows.length/x.draft)+'%'}
+function update(draft){
+ if(!draft)return
+ const running=mt.running(draft.translation.source)
+ const label=draft.draft?draftLabel(draft):''
+ const item=$('[data-a="translate:'+draft.id+'"]')
+ if(item&&draft.draft)item.textContent=label
+ if(b!==draft)return
+ const bar=$('#live')
+ if(bar){
+  bar.hidden=!b.draft
+  bar.textContent=b.draft?label+' · '+b.rows.length+'문장 준비됨':''
+ }
+ $('#seek').max=b.rows.length-1
+ $('#number').textContent=(b.pos+1)+' / '+b.rows.length
+ const r=$('.reader'),end=Math.min(segment+80,b.rows.length)
+ let shown=segment+r.querySelectorAll('.sentence').length
+ if(shown<end){
+  r.insertAdjacentHTML('beforeend',b.rows.slice(shown,end).map((s,i)=>action('jump:'+(shown+i),'',s,'sentence')).join(''))
+ }
+ if(end<b.rows.length&&!r.querySelector('[data-a="jump:'+end+'"]'))r.insertAdjacentHTML('beforeend',action('jump:'+end,'chevron-right','다음 문장 더 보기','wide'))
+ if(waiting){
+  if(b.pos+1<b.rows.length)finish()
+  else if(!b.draft||!running){stop();if(!b.draft){b.done=true;save(b)}}
+ }
+}
+function early(draft,listen){
+ dialog.close()
+ openBook(draft)
+ if(listen){
+  if(pref.voice.includes('_')){reset();pref.voice='F1';options()}
+  start()
+ }
+}
+
+function progress(x){return x.done?100:Math.floor(x.pos/(x.draft||x.rows.length)*100)}
 function home(page='home'){
  stop();tab=page;b=null;segment=-1;until=0;chapterStop=false
  books.sort((a,b)=>b.time-a.time)
@@ -51,17 +110,18 @@ function home(page='home'){
  library()
 }
 function library(q=''){
+ $('.count').textContent=books.length
  let list=books.filter(x=>(x.title+' '+x.author).toLowerCase().includes(q.toLowerCase()))
  if(sort)list.sort((x,y)=>x.title.localeCompare(y.title))
- $('#list').innerHTML=list.map((x,i)=>'<div class="entry"><button class="item" data-a="open:'+x.id+'"><span class="cover c'+(x.id==='sample'?0:i%2+1)+'">'+esc(x.title.slice(0,16))+'</span><span class="grow"><b class="cut">'+esc(x.title)+'</b><span class="soft cut">'+esc([x.author,x.ext.toUpperCase()].filter(Boolean).join(' · '))+'</span><span class="row progress"><span class="meter"><i style="width:'+progress(x)+'%"></i></span><small>'+progress(x)+'%</small></span></span></button>'+btn('more:'+x.id,'ellipsis','책 관리')+'</div>').join('')||'<p class="hint">표시할 책이 없습니다.</p>'
+ $('#list').innerHTML=list.map((x,i)=>'<div class="entry"><button class="item" data-a="open:'+x.id+'"><span class="cover c'+(x.id==='sample'?0:i%2+1)+'">'+esc(x.title.slice(0,16))+'</span><span class="grow"><b class="cut">'+esc(x.title)+'</b><span class="soft cut">'+esc([x.author,x.draft?'한국어 번역본':x.ext.toUpperCase()].filter(Boolean).join(' · '))+'</span><span class="row progress"><span class="meter"><i style="width:'+progress(x)+'%"></i></span><small>'+progress(x)+'%</small></span></span></button>'+(x.draft||!x.translation&&x.id!=='sample'?action('translate:'+x.id,'',x.draft?draftLabel(x):'번역','quiet trans-btn'):'')+btn('more:'+x.id,'ellipsis','책 관리')+'</div>').join('')||'<p class="hint">표시할 책이 없습니다.</p>'
 }
 function settings(){
  return '<h2>설정</h2><div class="space setting">낭독 음성'+action('voice','volume-2',engine(pref.voice),'quiet')+'</div><div class="space setting">글자와 글꼴'+action('font','type',pref.font+'px','quiet')+'</div><div class="space setting">화면 테마'+action('theme',pref.dark?'sun':'moon',pref.dark?'밝게':'어둡게','quiet')+'</div><div class="setting"><h3>홈 화면에 설치</h3><p class="soft">아이폰은 Safari 공유 메뉴에서, 안드로이드는 Chrome 메뉴에서 ‘홈 화면에 추가’를 선택하세요. 설치한 앱과 브라우저의 서재가 다를 수 있어 설치 후 책을 추가하는 것이 좋습니다.</p></div><div class="setting"><h3>기기 저장소</h3><p class="soft">추출한 본문과 책갈피는 현재 브라우저에 저장됩니다. 사이트 데이터 삭제 또는 저장 공간 부족 시 사라질 수 있습니다. 화면이 잠기면 기기에 따라 음성 생성이 중단될 수 있습니다.</p>'+action('clear','trash-2','Supertonic 모델 캐시 삭제')+'</div><p class="hint"><a href="https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE">Supertonic 3 · OpenRAIL</a>　<a href="vendor/NOTICE.txt">라이선스</a></p>'
 }
 function openBook(x,i){
  stop();b=x;tab='read';segment=-1;b.time=Date.now();if(i!==undefined){b.pos=i;b.done=false}save(b)
- main.innerHTML='<div class="top">'+btn('home','chevron-left','서재로')+'<b class="cut">'+esc(b.title)+'</b>'+btn('font','type','글꼴')+btn('mark','bookmark','책갈피')+'</div><div class="reader"></div><div class="deck"><div class="status"></div><div class="space"><button data-a="toc" class="cut" style="max-width:65%">'+icon('list')+' <span id="chapter" class="cut"></span></button><small id="number"></small></div><input aria-label="읽기 위치" id="seek" type="range" min="0" max="'+(b.rows.length-1)+'"><div class="controls">'+btn('prevchapter','skip-back','이전 장')+btn('prev','chevron-left','이전 문장')+btn('play','play','재생','play')+btn('next','chevron-right','다음 문장')+btn('nextchapter','skip-forward','다음 장')+'</div><div class="space">'+action('voice','audio-lines',voices[pref.voice])+action('speed','',pref.rate+'×')+action('timer','timer','수면')+btn('mp3','download','MP3 저장')+'</div></div>'
- position()
+ main.innerHTML='<div class="top">'+btn('home','chevron-left','서재로')+'<b class="cut">'+esc(b.title)+'</b>'+btn('font','type','글꼴')+btn('mark','bookmark','책갈피')+'</div><div class="reader"></div><div class="deck"><button id="live" hidden data-a="translate:'+b.id+'"></button><div class="status"></div><div class="space"><button data-a="toc" class="cut" style="max-width:65%">'+icon('list')+' <span id="chapter" class="cut"></span></button><small id="number"></small></div><input aria-label="읽기 위치" id="seek" type="range" min="0" max="'+(b.rows.length-1)+'"><div class="controls">'+btn('prevchapter','skip-back','이전 장')+btn('prev','chevron-left','이전 문장')+btn('play','play','재생','play')+btn('next','chevron-right','다음 문장')+btn('nextchapter','skip-forward','다음 장')+'</div><div class="space">'+action('voice','audio-lines',voices[pref.voice])+action('speed','',pref.rate+'×')+action('timer','timer','수면')+btn('mp3','download','MP3 저장')+'</div></div>'
+ position();if(b.draft)update(b)
 }
 const chap=()=>b.chapters.reduce((j,c,i)=>c[0]<=b.pos?i:j,0)
 function position(){
@@ -84,7 +144,7 @@ function refresh(){
  $('[data-a=speed]').textContent=pref.rate+'×'
  $('[data-a=timer]').innerHTML=icon('timer')+(until?Math.ceil((until-Date.now())/60000)+'분':chapterStop?'장 끝':'수면')
 }
-let playing=false,seq=0,worker,serial=0,pending=new Map(),clips=new Map(),url,speech,exporting=0
+let waiting=false,playing=false,seq=0,worker,serial=0,pending=new Map(),clips=new Map(),url,speech,exporting=0
 const status=s=>{if($('.status'))$('.status').textContent=s}
 function reset(){
  worker?.terminate();worker=null;for(let job of pending.values())job.reject(Error('취소됨'));pending.clear();clips.clear()
@@ -172,7 +232,7 @@ async function bundle(id,queued){
 }
 
 function stop(){
- seq++;nextBatch=null;playing=false;audio.pause();audio.onended=null;audio.onerror=null;audio.ontimeupdate=null
+ seq++;waiting=false;nextBatch=null;playing=false;audio.pause();audio.onended=null;audio.onerror=null;audio.ontimeupdate=null
  if(speech){speech.onend=null;speech.onerror=null;window.speechSynthesis?.cancel();speech=null}
  if(url){URL.revokeObjectURL(url);url=null}
  status('');refresh()
@@ -181,6 +241,11 @@ function jump(i,run=playing){
  stop();b.pos=Math.max(0,Math.min(b.rows.length-1,i));b.done=false;position();if(run)play()
 }
 function finish(queued){
+ if(b.pos+1>=b.rows.length&&b.draft){
+  if(mt.running(b.translation.source)){waiting=true;status('다음 문장을 번역하는 중…')}
+  else{stop();status('이어서 번역을 눌러 주세요.')}
+  return
+ }
  if(b.pos+1>=b.rows.length){stop();b.done=true;save(b);status('끝까지 들었습니다.');return}
  const halt=chapterStop&&b.chapters[chap()+1]?.[0]===b.pos+1
  if(halt)chapterStop=false
@@ -290,11 +355,12 @@ document.addEventListener('click',async e=>{
  if(['home','settings','marks'].includes(a)){home(a);return}
  if(a==='search'){if($('#query')){$('#query').remove();library()}else{$('#list').insertAdjacentHTML('beforebegin','<input id="query" class="wide" type="search" placeholder="책 제목 또는 저자">');$('#query').oninput=e=>library(e.target.value);$('#query').focus()}return}
  if(a==='sort'){sort=!sort;library($('#query')?.value);note(sort?'제목순':'최근 읽은 순');return}
- if(a==='translate')return mt.setup(x)
+ if(a==='translate')return mt.setup(x||b)
  if(a==='compare')return mt.compare(x)
  if(a==='epub')return mt.save(x)
  if(a==='more')return sheet(x.title,mt.menu(x)+action('rename:'+v,'pencil','제목 변경')+action('open:'+v+':0','book-audio','처음부터 읽기')+action('remove:'+v,'trash-2','서재에서 삭제','danger'))
  if(a==='rename')return sheet('제목 변경','<input id="name" class="wide" type="text" value="'+esc(x.title)+'">'+action('name:'+v,'check','저장','main'))
+ if(a==='remove'&&(x.draft||mt.running(x.id)||books.some(y=>y.draft&&y.translation.source===x.id)))return mt.setup(x)
  if(a==='remove')return sheet('이 책을 삭제할까요?','<p>저장한 본문과 읽기 기록이 함께 삭제됩니다.</p>'+action('delete:'+v,'trash-2','삭제','danger'))
  if(a==='voice')return voiceMenu()
  if(a==='font')return sheet('글자와 글꼴','<div class="row">'+[15,17,19,22,25].map(n=>action('size:'+n,'',n+'',n===pref.font?'quiet':'')).join('')+'</div>'+action('family:sans','','고딕체',!pref.serif?'quiet':'')+action('family:serif','','명조체',pref.serif?'quiet':'')+action('theme','moon','테마 전환'))
@@ -310,7 +376,7 @@ document.addEventListener('click',async e=>{
  if(a==='name'){x.title=$('#name').value.trim()||x.title;save(x);home()}
  dialog.close()
  switch(a){
- case 'delete':await forget(x.id);await write(x,true);store.removeItem(key+v);books=books.filter(y=>y!==x);home();break
+ case 'delete':for(const d of books.filter(y=>y.draft&&y.translation.source===x.id))removeDraft(d.id);await forget(x.id);await write(x,true);store.removeItem(key+v);books=books.filter(y=>y!==x);home();break
  case 'unmark':x.marks=x.marks.filter(m=>m!==+w);save(x);home('marks');break
  case 'listen':case 'open':openBook(x,w===undefined?undefined:+w);if(a==='listen')start();break
  case 'accept':set(engine(pref.voice),true);start();break

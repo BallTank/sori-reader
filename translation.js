@@ -73,7 +73,7 @@ async function convert(text,engine,gloss){
  if(!translated.trim())throw Error('빈 번역문이 반환됐습니다. 이어서 다시 시도하세요.')
  return translated.trim()
 }
-export function translations({sheet,esc,dialog,action,add,home,reset,find,openBook,note}){
+export function translations({sheet,esc,dialog,action,publish,update,finalize,removeDraft,early,find,openBook,note}){
  const button=(id,label,cls='')=>'<button class="'+cls+'" data-mt="'+id+'">'+esc(label)+'</button>'
  const names={mobile:'경량 · Mozilla',pc:'PC · TranslateGemma 4B'}
  let source,job,active,viewBook,compareIndex=0
@@ -81,11 +81,12 @@ export function translations({sheet,esc,dialog,action,add,home,reset,find,openBo
  function abort(){
   if(active){const prev=active;active=null;prev.engine?.close()}
  }
- dialog.addEventListener('close',()=>{if(!dialog.open)abort()})
- const menu=x=>x.translation?
+ const running=id=>active?.j.id===id
+ const menu=x=>x.draft?action('translate:'+x.id,'audio-lines',running(x.translation.source)?'번역 진행 보기':'이어서 번역','quiet')+action('compare:'+x.id,'book-audio','원문과 번역문 비교'):x.translation?
   action('epub:'+x.id,'download','한국어 EPUB 저장')+action('compare:'+x.id,'book-audio','원문과 번역문 비교'):
   action('translate:'+x.id,'audio-lines','한국어로 번역','quiet')
  async function setup(x){
+  if(active){if(!running(x.id))note('진행 중인 번역을 먼저 일시정지하세요.');return monitor()}
   source=x
   job=await load(x.id)
   if(job)return summary()
@@ -119,55 +120,106 @@ export function translations({sheet,esc,dialog,action,add,home,reset,find,openBo
    (reason?'<p class="danger">'+esc(reason)+'</p>':'')+button('resume','이어서 번역','main')+
    (job.mode==='pc'?button('light','나머지는 경량 모델로 번역'):'')+button('discard','진행 기록 지우기','danger'))
  }
- async function run(){
-  const task=active={},book=source,j=job
+ function buildDraft(book,j,rows){
   const total=j.end-j.start
-  reset()
-  show('한국어 번역 중','<div class="mt-title">'+esc(book.title)+'</div><div class="space"><strong id="mt-pct"></strong><small id="mt-count"></small></div><progress id="mt-progress" max="'+total+'"></progress><div class="soft" id="mt-state"></div><div class="mt-card"><small>영어 원문</small><p id="mt-en"></p><small>한국어 번역</small><p id="mt-ko"></p></div><small>화면을 닫으면 일시정지합니다. 완료한 문장은 기기에 저장됩니다.</small>'+button('pause','일시정지','quiet'))
-  const report=t=>{if(active===task)$('#mt-state').textContent=t}
-  const render=()=>{
-   $('#mt-progress').value=j.done
-   $('#mt-count').textContent=j.done.toLocaleString()+' / '+total.toLocaleString()+'문장'
-   $('#mt-pct').textContent=Math.floor(j.done/total*100)+'%'
+  const suffix=total===book.rows.length?'':j.first===j.last?' (목차 '+(j.first+1)+')':' (목차 '+(j.first+1)+'–'+(j.last+1)+')'
+  const chapters=book.chapters.filter(([i])=>i>=j.start&&i<j.start+rows.length).map(([i,name])=>[i-j.start,name==='처음부터'?'처음부터':rows[i-j.start]])
+  return {id:j.result,title:book.title+' - 한국어'+suffix,author:book.author,ext:'epub',chapters,rows,translation:{source:book.id,start:j.start,engine:j.mixed?'TranslateGemma + Mozilla':names[j.mode]},draft:total,pos:0,marks:[],done:false,time:Date.now()}
+ }
+ async function restore(){
+  const jobs=await transaction(s=>s.getAll(IDBKeyRange.upperBound([])))
+  for(const j of jobs){
+   const book=find(j.id)
+   if(!book||!j.done||find(j.result))continue
+   const rows=(await transaction(s=>s.getAll(range(j.id)))).flat()
+   if(rows.length===j.done)publish(buildDraft(book,j,rows))
   }
-  render()
-  report('처음에는 모델을 받는 데 시간이 걸립니다.')
+ }
+ function paint(task){
+  if(!dialog.open||!$('#mt-progress')||active!==task)return
+  const j=task.j,total=j.end-j.start
+  $('#mt-progress').value=j.done
+  $('#mt-count').textContent=j.done.toLocaleString()+' / '+total.toLocaleString()+'문장'
+  $('#mt-pct').textContent=Math.floor(j.done/total*100)+'%'
+  $('#mt-state').textContent=task.message||'모델을 준비합니다.'
+  const draft=find(j.result)
+  for(const el of dialog.querySelectorAll('[data-mt=early],[data-mt=listen]'))el.disabled=!draft
+  if(draft){
+   $('#mt-en').textContent=task.book.rows[j.start+draft.rows.length-1]
+   $('#mt-ko').textContent=draft.rows.at(-1)
+  }
+ }
+ function monitor(){
+  if(!active)return
+  const {j,book}=active
+  show('한국어 번역 중','<div class="mt-title">'+esc(book.title)+'</div><div class="space"><strong id="mt-pct"></strong><small id="mt-count"></small></div><progress id="mt-progress" max="'+(j.end-j.start)+'"></progress><div class="soft" id="mt-state"></div><div class="row">'+button('early','바로 읽기','quiet')+button('listen','바로 듣기','main')+'</div><div class="mt-card"><small>영어 원문</small><p id="mt-en"></p><small>한국어 번역</small><p id="mt-ko"></p></div><small>첫 3문장이 준비되면 시작할 수 있습니다. 이 창을 닫아도 소리책이 열려 있으면 번역이 계속됩니다.</small>'+button('pause','번역 일시정지','quiet'))
+  paint(active)
+ }
+ async function run(){
+  if(active)return monitor()
+  const task=active={book:source,j:job},book=source,j=job
+  const total=j.end-j.start
+  monitor()
+  const report=t=>{if(active===task){task.message=t;paint(task)}}
+  let draft=find(j.result)
   try{
    const rows=(await transaction(s=>s.getAll(range(j.id)))).flat()
    if(active!==task)return
    if(rows.length!==j.done)throw Error('저장된 문장 수가 일치하지 않습니다.')
+   const headings=new Set(book.chapters.map(c=>c[0]))
    const gloss=terms(j.raw)
+   const sync=()=>{
+    if(!draft&&rows.length>=Math.min(3,total)){
+     draft=buildDraft(book,j,rows.slice())
+     publish(draft)
+    }
+    if(draft){
+     while(draft.rows.length<rows.length){
+      const i=draft.rows.length
+      if(headings.has(i+j.start))draft.chapters.push([i,rows[i]])
+      draft.rows.push(rows[i])
+     }
+     update(draft)
+    }
+    paint(task)
+   }
+   sync()
    if(j.done<total){
     const engine=j.mode==='mobile'?(await import('./mobile.js')).mobile():gpuEngine(report)
     if(active!==task){engine.close();return}
     task.engine=engine
     for(let n=j.start+j.done;n<j.end;n++){
-     const line=book.rows[n]
-     const result=await convert(line,engine,gloss)
+     const result=await convert(book.rows[n],engine,gloss)
      if(active!==task)return
      rows.push(result)
      j.done=rows.length
      await checkpoint(j,rows)
      if(active!==task)return
-     render();report(names[j.mode]+' · 기기에 저장됨')
-     $('#mt-en').textContent=line;$('#mt-ko').textContent=result
+     task.message=names[j.mode]+' · 기기에 저장됨'
+     sync()
     }
    }
-   const chapters=book.chapters.filter(([i])=>i>=j.start&&i<j.end).map(([i,name])=>[i-j.start,name==='처음부터'?'처음부터':rows[i-j.start]])
-   const suffix=total===book.rows.length?'':j.first===j.last?' (목차 '+(j.first+1)+')':' (목차 '+(j.first+1)+'–'+(j.last+1)+')'
-   const result=await add({title:book.title+' - 한국어'+suffix,author:book.author,ext:'epub',chapters,rows,translation:{source:book.id,start:j.start,engine:j.mixed?'TranslateGemma + Mozilla':names[j.mode]}},j.result)
+   task.saving=true
+   draft.translation.engine=j.mixed?'TranslateGemma + Mozilla':names[j.mode]
+   await finalize(draft)
    await forget(j.id)
    if(active!==task)return
-   abort();home()
-   viewBook=result
-   show('번역본을 서재에 저장했습니다','<div class="mt-title">'+esc(result.title)+'</div><p>'+total.toLocaleString()+'문장 · 한국어</p>'+button('save','한국어 EPUB 다운로드','main')+button('read','번역본 열기')+button('compare','원문과 비교'))
+   const visible=dialog.open&&$('#mt-progress')
+   abort()
+   update(draft)
+   if(!visible){note('한국어 번역이 완료됐습니다. 서재에서 EPUB을 저장할 수 있습니다.');return}
+   viewBook=draft
+   show('번역본을 서재에 저장했습니다','<div class="mt-title">'+esc(draft.title)+'</div><p>'+total.toLocaleString()+'문장 · 한국어</p>'+button('save','한국어 EPUB 다운로드','main')+button('read','번역본 열기')+button('compare','원문과 비교'))
   }catch(e){
    if(active!==task)return
    abort()
+   if(draft)update(draft)
    job=await load(j.id)
-   if(dialog.open&&job)summary(e.message.slice(0,180))
+   if(dialog.open&&$('#mt-progress')&&job)summary(e.message.slice(0,180))
+   else note('번역이 중지됐습니다. 서재에서 이어서 번역하세요.')
   }
  }
+
  function compare(){
   const original=find(viewBook.translation.source)
   if(!original){show('원문 비교','<p>원본이 서재에 없습니다.</p>');return}
@@ -176,6 +228,7 @@ export function translations({sheet,esc,dialog,action,add,home,reset,find,openBo
   $('#mt-pos').onchange=e=>{compareIndex=+e.target.value;compare()}
  }
  async function click(a){
+  if(a==='early'||a==='listen'){const draft=active&&find(active.j.result);if(draft)early(draft,a==='listen');return}
   if(a==='go'){
    const first=+($('#mt-from')?.value||0),last=+($('#mt-to')?.value||0)
    const raw=$('#mt-terms').value
@@ -185,13 +238,13 @@ export function translations({sheet,esc,dialog,action,add,home,reset,find,openBo
    await checkpoint(job,[])
    if(dialog.open)await run()
   }else if(a==='pause'){
-   abort();job=await load(source.id);if(job&&dialog.open)summary()
+   if(!active||active.saving)return;const draft=find(active.j.result);abort();update(draft);job=await load(source.id);if(job&&dialog.open)summary()
   }else if(a==='resume'||a==='light'){
    if(a==='light'){job.mixed=job.done>0;job.mode='mobile'}
    await run()
   }else if(a==='discard')show('진행 기록을 지울까요?','<p>번역 중인 내용만 삭제됩니다. 원본은 유지됩니다.</p>'+button('confirm','기록 삭제','danger')+button('cancel','취소'))
   else if(a==='cancel')summary()
-  else if(a==='confirm'){await forget(source.id);await setup(source)}
+  else if(a==='confirm'){await forget(source.id);removeDraft(job.result);await setup(source)}
   else if(a==='save')saveEpub(viewBook)
   else if(a==='read'||a==='here'){dialog.close();openBook(viewBook,a==='here'?compareIndex:viewBook.pos)}
   else if(['before','after','compare'].includes(a)){
@@ -202,5 +255,5 @@ export function translations({sheet,esc,dialog,action,add,home,reset,find,openBo
   const target=e.target.closest('[data-mt]')
   if(target)click(target.dataset.mt).catch(err=>show('저장 공간을 확인하세요','<p>'+esc(err.message)+'</p>'))
  })
- return {menu,setup:book=>setup(book).catch(e=>note(e.message)),save:saveEpub,compare(book){viewBook=book;compareIndex=book.pos;compare()}}
+ return {restore,running,menu,setup:book=>setup(book.draft?find(book.translation.source):book).catch(e=>note(e.message)),save:saveEpub,compare(book){viewBook=book;compareIndex=book.pos;compare()}}
 }

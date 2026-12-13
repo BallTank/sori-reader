@@ -1,4 +1,4 @@
-const version='sori-app-5'
+const version='sori-app-6'
 // Android Web Share Target. Consume the POST locally without forwarding it.
 self.addEventListener('fetch',e=>{
  if(e.request.method!=='POST'||e.request.url!==new URL('receive',self.registration.scope).href)return
@@ -18,6 +18,19 @@ self.addEventListener('fetch',e=>{
   return Response.redirect(dest.href,303)
  })())
 })
-self.addEventListener('install',e=>e.waitUntil(caches.open(version).then(c=>c.addAll(['./','index.html','app.js','icons.js','style.css','scene.svg','read.js','voice.js','icon192.png','icon512.png','manifest.webmanifest','vendor/lamejs.js','vendor/helper.js','vendor/ort.wasm.min.mjs','vendor/ort-wasm-simd-threaded.mjs','vendor/ort-wasm-simd-threaded.wasm','vendor/kokoro.web.js','vendor/zip.js','vendor/mobi.js','vendor/pdf.min.mjs','vendor/pdf.worker.min.mjs'])).then(()=>self.skipWaiting())))
+self.addEventListener('install',e=>e.waitUntil(caches.open(version).then(c=>c.addAll(['./','index.html','app.js','translation.js','epub.js','mobile.js','gemma.js','icons.js','style.css','scene.svg','read.js','voice.js','icon192.png','icon512.png','manifest.webmanifest','vendor/lamejs.js','vendor/helper.js','vendor/ort.wasm.min.mjs','vendor/ort-wasm-simd-threaded.mjs','vendor/ort-wasm-simd-threaded.wasm','vendor/kokoro.web.js','vendor/zip.js','vendor/mobi.js','vendor/pdf.min.mjs','vendor/pdf.worker.min.mjs'])).then(()=>self.skipWaiting())))
 self.addEventListener('activate',e=>e.waitUntil((async()=>{for(const k of await caches.keys())if(k.startsWith('sori-app-')&&k!==version)await caches.delete(k);await clients.claim()})()))
-self.addEventListener('fetch',e=>{if(e.request.method==='GET'&&e.request.url.startsWith(self.registration.scope))e.respondWith(caches.open(version).then(async c=>await c.match(e.request)||fetch(e.request)))})
+self.addEventListener('fetch',e=>{
+ const req=e.request
+ if(req.method!=='GET'||!req.url.startsWith(self.registration.scope))return
+ e.respondWith((async()=>{
+  const c=await caches.open(version)
+  const cached=await c.match(req)
+  if(cached)return cached
+  const response=await fetch(req)
+  if(response.ok&&req.url.startsWith(self.registration.scope+'vendor/mt/')&&!req.url.endsWith('.gz')){
+   await c.put(req,response.clone()).catch(()=>{})
+  }
+  return response
+ })())
+})

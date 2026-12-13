@@ -1,0 +1,21 @@
+Mozilla Firefox Translations · English to Korean · Android base-memory
+MPL 2.0, see LICENSE. Unmodified model data from the Mozilla model registry
+https://storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/db/models.json
+models/en-ko/cjk_retrain_base-memory_GP50C3MpQ9apCWZOW-f3PA/exported/
+https://github.com/mozilla/translations
+
+translator.js and worker/ are the unmodified browser distribution of
+@browsermt/bergamot-translator 0.4.9, MPL 2.0.
+Source and third-party notices
+https://github.com/browsermt/bergamot-translator
+https://www.npmjs.com/package/@browsermt/bergamot-translator/v/0.4.9
+
+transformers.min.js is a custom browser build with a Gemma 3-only model registry from @huggingface/transformers 4.3.2
+Copyright Hugging Face. Apache License 2.0, see Apache-2.0.txt
+https://github.com/huggingface/transformers.js
+ort-wasm-simd-threaded.asyncify.* from onnxruntime-web at 8d85527a0,
+MIT, see ORT-LICENSE and https://github.com/microsoft/onnxruntime
+
+TranslateGemma weights are not included. The optional PC engine retrieves the
+onnx-community/translategemma-text-4b-it-ONNX q4 export from Hugging Face.
+https://ai.google.dev/gemma/terms

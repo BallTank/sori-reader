@@ -1,3 +1,4 @@
+import {translations,forget} from './translation.js'
 import icons from './icons.js'
 import {read,split} from './read.js'
 const $=q=>document.querySelector(q),main=$('main'),dialog=$('dialog'),file=$('input'),audio=$('audio')
@@ -9,6 +10,7 @@ const voices={F1:'여성 1',F2:'여성 2',F3:'여성 3',F4:'여성 4',F5:'여성
 const engine=v=>v==='device'?'기기 음성':v.includes('_')?'Kokoro':'Supertonic 3'
 const note=t=>{clearTimeout(toastId);$('#toast').textContent=t;toastId=setTimeout(()=>$('#toast').textContent='',3800)}
 function sheet(title,h){dialog.innerHTML='<div class="space"><h2>'+esc(title)+'</h2>'+btn('close','x','닫기','x')+'</div>'+h;if(!dialog.open)dialog.showModal();dialog.scrollTop=0}
+const mt=translations({sheet,esc,dialog,action,add,home,reset,find:id=>books.find(x=>x.id===id),openBook,note})
 const save=book=>{const {id,pos,marks,time,done,title}=book;set(id,{pos,marks,time,done,title})}
 function write(book,del=false){return new Promise((ok,no)=>{let t=db.transaction('books','readwrite'),s=t.objectStore('books');if(del)s.delete(book.id);else s.put(book);t.oncomplete=ok;t.onabort=()=>no(t.error)})}
 async function add(obj,id=crypto.randomUUID()){
@@ -288,7 +290,10 @@ document.addEventListener('click',async e=>{
  if(['home','settings','marks'].includes(a)){home(a);return}
  if(a==='search'){if($('#query')){$('#query').remove();library()}else{$('#list').insertAdjacentHTML('beforebegin','<input id="query" class="wide" type="search" placeholder="책 제목 또는 저자">');$('#query').oninput=e=>library(e.target.value);$('#query').focus()}return}
  if(a==='sort'){sort=!sort;library($('#query')?.value);note(sort?'제목순':'최근 읽은 순');return}
- if(a==='more')return sheet(x.title,action('rename:'+v,'pencil','제목 변경')+action('open:'+v+':0','book-audio','처음부터 읽기')+action('remove:'+v,'trash-2','서재에서 삭제','danger'))
+ if(a==='translate')return mt.setup(x)
+ if(a==='compare')return mt.compare(x)
+ if(a==='epub')return mt.save(x)
+ if(a==='more')return sheet(x.title,mt.menu(x)+action('rename:'+v,'pencil','제목 변경')+action('open:'+v+':0','book-audio','처음부터 읽기')+action('remove:'+v,'trash-2','서재에서 삭제','danger'))
  if(a==='rename')return sheet('제목 변경','<input id="name" class="wide" type="text" value="'+esc(x.title)+'">'+action('name:'+v,'check','저장','main'))
  if(a==='remove')return sheet('이 책을 삭제할까요?','<p>저장한 본문과 읽기 기록이 함께 삭제됩니다.</p>'+action('delete:'+v,'trash-2','삭제','danger'))
  if(a==='voice')return voiceMenu()
@@ -305,7 +310,7 @@ document.addEventListener('click',async e=>{
  if(a==='name'){x.title=$('#name').value.trim()||x.title;save(x);home()}
  dialog.close()
  switch(a){
- case 'delete':await write(x,true);store.removeItem(key+v);books=books.filter(y=>y!==x);home();break
+ case 'delete':await forget(x.id);await write(x,true);store.removeItem(key+v);books=books.filter(y=>y!==x);home();break
  case 'unmark':x.marks=x.marks.filter(m=>m!==+w);save(x);home('marks');break
  case 'listen':case 'open':openBook(x,w===undefined?undefined:+w);if(a==='listen')start();break
  case 'accept':set(engine(pref.voice),true);start();break

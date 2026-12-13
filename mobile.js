@@ -22,7 +22,9 @@ class Local extends TranslatorBacking{
 export function mobile(){
  let reject
  const onerror=()=>reject?.(Error('경량 번역기를 실행하지 못했습니다. 저장 공간과 네트워크 연결을 확인하세요.'))
- const engine=new BatchTranslator({workers:1,batchSize:1,onerror},new Local({onerror}))
+ const backing=new Local()
+ backing.onerror=onerror
+ const engine=new BatchTranslator({workers:1,batchSize:1,onerror},backing)
  return {
   run:text=>new Promise((ok,no)=>{
    reject=no

@@ -2,7 +2,7 @@ const decode=(a)=>new TextDecoder().decode(a)
 function plain(html){
  const node=document.createElement('template')
  node.innerHTML=html
- node.content.querySelectorAll('style,script,svg,nav,iframe,noscript').forEach(x=>x.remove())
+ node.content.querySelectorAll('head,title,style,script,svg,nav,iframe,noscript').forEach(x=>x.remove())
  node.content.querySelectorAll('p,div,br,li,h1,h2,h3,h4,tr,section').forEach(x=>x.after('\n'))
  return node.content.textContent.trim()
 }

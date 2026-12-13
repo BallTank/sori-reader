@@ -101,57 +101,76 @@ function clip(i){
  }
  let id=++serial
  const promise=new Promise((resolve,reject)=>{pending.set(id,{resolve,reject});worker.postMessage({id,text:b.rows[i],voice:pref.voice})})
- clips.set(key,promise);if(clips.size>42)clips.delete(clips.keys().next().value)
- promise.then(blob=>promise.blob=blob,()=>{if(clips.get(key)===promise)clips.delete(key)});return promise
+ clips.set(key,promise);if(clips.size>68)clips.delete(clips.keys().next().value)
+ promise.catch(()=>{if(clips.get(key)===promise)clips.delete(key)});return promise
 }
 const clipKey=i=>b.id+'-'+i+'-'+pref.voice
-const buffered=i=>clips.get(clipKey(i))?.blob
-const ahead=30
-let filling=-1
-async function fill(id){
- if(filling===id)return
- filling=id
- try{
- // Keep only one synthesis in flight, so a seek never waits for the entire queue.
- let i=b.pos+1
- while(seq===id&&playing){
-  i=Math.max(i,b.pos+1)
-  const limit=Math.min(b.rows.length,b.pos+ahead+1,chapterStop?(b.chapters[chap()+1]?.[0]??Infinity):Infinity)
-  if(i>=limit)return
-  try{await clip(i++)}catch{return}
- }
- }finally{if(filling===id)filling=-1}
+const batchSize=30
+let nextBatch=null
+function batchEnd(first){
+ const boundary=b.chapters.find(([i])=>i>first)?.[0]??b.rows.length
+ return Math.min(first+batchSize,boundary)
 }
-async function bundle(id){
- const first=b.pos,end=Math.min(first+ahead,b.chapters[chap()+1]?.[0]??b.rows.length)
- const parts=[await clip(first)]
- if(id!==seq)return
- if(first+1<end&&!buffered(first+1)){
-  // Cap the initial wait on slow phones.
-  await Promise.race([clip(first+1).catch(()=>{}),new Promise(r=>setTimeout(r,850))])
- }
- if(id!==seq)return
- for(let i=first+1;i<end&&buffered(i);i++)parts.push(buffered(i))
+function pack(first,parts){
  const blob=new Blob(parts,{type:'audio/mpeg'})
- // All clips use 96 kbps CBR. Use byte fractions to retain sentence bookmarks.
- let bytes=0,index=0
+ // Every clip is encoded at 96 kbps CBR. Track sentence boundaries by byte offset.
+ let bytes=0
  const offsets=parts.map(p=>(bytes+=p.size)/blob.size)
+ return {first,end:first+parts.length,blob,offsets}
+}
+async function produce(id,job,initial){
+ const {first,end,parts}=job
+ for(let i=first;i<end;i++){
+  if(seq!==id)return
+  if(initial)status('첫 묶음 준비 중 · '+parts.length+' / '+(end-first)+'문장')
+  const part=await clip(i)
+  if(seq!==id)return
+  parts.push(part)
+ }
+ job.packed=pack(first,parts)
+ return job.packed
+}
+function prepareNext(id,first){
+ if(id!==seq||first>=b.rows.length||nextBatch)return
+ if(chapterStop&&b.chapters[chap()+1]?.[0]===first)return
+ const job=nextBatch={first,end:batchEnd(first),parts:[]}
+ // Keep synthesis sequential to allow immediate cancellation after a seek.
+ produce(id,job,false).catch(()=>{if(nextBatch===job)job.failed=true})
+}
+async function bundle(id,queued){
+ const first=b.pos
+ let batch=queued?.packed
+ if(!batch&&queued){
+  // A slow device may not finish the whole batch. Play its ready prefix immediately.
+  if(!queued.parts.length){
+   status('다음 문장 준비 중…')
+   const part=await clip(first)
+   if(seq!==id)return
+   batch=pack(first,[part])
+  }else batch=pack(first,queued.parts)
+ }
+ if(!batch)batch=await produce(id,{first,end:batchEnd(first),parts:[]},true)
+ if(seq!==id)return
+ const {offsets,end}=batch
+ let index=0
  audio.ontimeupdate=()=>{
   if(seq!==id||!audio.duration)return
   const ratio=audio.currentTime/audio.duration
   let n=0
-  while(n+1<parts.length&&ratio>=offsets[n])n++
-  if(index!==n){index=n;b.pos=first+n;position();fill(id)}
+  while(n+1<offsets.length&&ratio>=offsets[n])n++
+  if(index!==n){index=n;b.pos=first+n;position()}
+  if(!nextBatch)prepareNext(id,end)
  }
  audio.onended=()=>{
   if(seq!==id)return
-  b.pos=first+parts.length-1
-  finish()
+  b.pos=end-1
+  finish(nextBatch?.first===end?nextBatch:{first:end,parts:[]})
  }
- return blob
+ return batch
 }
+
 function stop(){
- seq++;playing=false;audio.pause();audio.onended=null;audio.onerror=null;audio.ontimeupdate=null
+ seq++;nextBatch=null;playing=false;audio.pause();audio.onended=null;audio.onerror=null;audio.ontimeupdate=null
  if(speech){speech.onend=null;speech.onerror=null;window.speechSynthesis?.cancel();speech=null}
  if(url){URL.revokeObjectURL(url);url=null}
  status('');refresh()
@@ -159,18 +178,18 @@ function stop(){
 function jump(i,run=playing){
  stop();b.pos=Math.max(0,Math.min(b.rows.length-1,i));b.done=false;position();if(run)play()
 }
-function finish(){
+function finish(queued){
  if(b.pos+1>=b.rows.length){stop();b.done=true;save(b);status('끝까지 들었습니다.');return}
  const halt=chapterStop&&b.chapters[chap()+1]?.[0]===b.pos+1
  if(halt)chapterStop=false
- jump(b.pos+1,!halt)
+ stop();b.pos++;b.done=false;position();if(!halt)play(queued)
 }
 function unlock(){
  if(pref.voice==='device')return
  audio.src='data:audio/wav;base64,UklGRiwAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQgAAAAAAAAAAAAAAA=='
  audio.play().catch(()=>{})
 }
-async function play(){
+async function play(queued){
  if(b.done)return jump(0,true)
  const id=++seq;playing=true;refresh()
  if('mediaSession' in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:b.title,artist:'소리책'})
@@ -181,13 +200,12 @@ async function play(){
  }
  let ready=false
  try{
- status('음성을 만드는 중…')
- const blob=await bundle(id);if(id!==seq)return
+ const batch=await bundle(id,queued);if(id!==seq)return
  ready=true
- status('');audio.src=url=URL.createObjectURL(blob);audio.playbackRate=pref.rate
+ status('');audio.src=url=URL.createObjectURL(batch.blob);audio.playbackRate=pref.rate
  audio.onerror=()=>{if(id===seq)playbackError()}
  await audio.play()
- if(id===seq)fill(id)
+ if(id===seq)prepareNext(id,batch.end)
  }catch(e){if(id!==seq)return;stop();if(e.name==='NotAllowedError'){status('재생을 한 번 더 눌러 주세요.');return}if(ready)return playbackError();reset();sheet('음성을 만들지 못했습니다','<p>연결과 기기 메모리를 확인하거나 기기 음성으로 들어 보세요.</p><small>'+esc(e.message.slice(0,130))+'</small>'+action('voice','volume-2','음성 변경','main'))}
 }
 function playbackError(){

@@ -120,14 +120,20 @@ async function play(){
  speech=new SpeechSynthesisUtterance(b.rows[b.pos]);speech.rate=pref.rate;speech.lang=/[가-힣]/.test(speech.text)?'ko-KR':'en-US'
  speech.onend=()=>{if(id===seq)finish()};speech.onerror=()=>{if(id===seq){stop();note('기기의 언어별 음성을 확인해 주세요.')}};speechSynthesis.speak(speech);return
  }
+ let ready=false
  try{
  status('음성을 만드는 중…')
  const blob=await clip(b.pos);if(id!==seq)return
+ ready=true
  status('');audio.src=url=URL.createObjectURL(blob);audio.playbackRate=pref.rate
- audio.onended=()=>{if(id===seq)finish()};audio.onerror=()=>{if(id===seq){stop();note('오디오 재생 실패')}}
+ audio.onended=()=>{if(id===seq)finish()};audio.onerror=()=>{if(id===seq)playbackError()}
  await audio.play()
  if(id===seq&&b.pos+1<b.rows.length)clip(b.pos+1).catch(()=>{})
- }catch(e){if(id!==seq)return;stop();if(e.name==='NotAllowedError'){status('재생을 한 번 더 눌러 주세요.');return}reset();sheet('음성을 만들지 못했습니다','<p>연결과 기기 메모리를 확인하거나 기기 음성으로 들어 보세요.</p><small>'+esc(e.message.slice(0,130))+'</small>'+action('voice','volume-2','음성 변경','main'))}
+ }catch(e){if(id!==seq)return;stop();if(e.name==='NotAllowedError'){status('재생을 한 번 더 눌러 주세요.');return}if(ready)return playbackError();reset();sheet('음성을 만들지 못했습니다','<p>연결과 기기 메모리를 확인하거나 기기 음성으로 들어 보세요.</p><small>'+esc(e.message.slice(0,130))+'</small>'+action('voice','volume-2','음성 변경','main'))}
+}
+function playbackError(){
+ stop()
+ sheet('브라우저에서 재생하지 못했습니다','<p>음성 파일은 생성됐습니다. MP3를 저장해 다른 앱에서 듣거나 기기 음성을 선택하세요.</p>'+action('mp3','download','MP3 저장','main')+action('pick:device','volume-2','기기 음성으로 변경'))
 }
 function start(){
  if(playing){stop();return}

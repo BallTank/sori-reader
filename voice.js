@@ -30,6 +30,11 @@ async function run({text,voice,id}){
   hz=net.sampleRate;audio=wav.slice(0,Math.floor(hz*duration[0]))
  }
  if(!audio.length)throw Error('빈 오디오')
+ // Keep short natural pauses and remove long, nearly silent edges.
+ let lo=0,hi=audio.length
+ while(lo<hi&&Math.abs(audio[lo])<0.001)lo++
+ while(hi>lo&&Math.abs(audio[hi-1])<0.001)hi--
+ if(hi>lo)audio=audio.slice(Math.max(0,lo-Math.round(hz*.04)),hi+Math.round(hz*.12))
  const enc=new Mp3Encoder(1,hz,96),parts=[]
  for(let i=0;i<audio.length;i+=1152)parts.push(enc.encodeBuffer(Int16Array.from(audio.slice(i,i+1152),x=>Math.max(-32767,Math.min(32767,x*32767)))))
  parts.push(enc.flush())

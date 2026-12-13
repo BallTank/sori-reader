@@ -25,3 +25,9 @@
 
 [의존성 고지](vendor/NOTICE.txt) · [Supertonic 예제](vendor/Supertonic-LICENSE) · [ONNX Runtime](vendor/ORT-LICENSE) · [LAME JS 소스](https://www.npmjs.com/package/@breezystack/lamejs/v/1.2.7)
 
+
+## 연속 재생 및 공유
+
+- AI 음성은 현재 위치 다음 최대 30개 문장 단위를 순서대로 미리 합성합니다. 이미 준비된 문장은 장 경계 안에서 최대 30개씩 묶어 재생합니다. 기기 기본 음성은 별도로 운영체제가 처리합니다.
+- Android Chrome에서 앱을 설치하면 지원되는 파일을 파일 앱의 공유 메뉴에서 소리책으로 보낼 수 있습니다. 공유 요청은 서비스 워커가 기기 안에서 처리합니다. iOS에서는 파일 선택의 최근 항목이나 글 붙여넣기를 이용하세요.
+- 다른 전자책 앱의 비공개 저장소는 읽지 않습니다. 원본 또는 내보내기가 허용된 파일을 사용하세요.

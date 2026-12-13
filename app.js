@@ -23,6 +23,19 @@ async function init(){
  await add({title:'호숫가의 작은 집',author:'소리책 편집실',ext:'샘플',...split('1장 저녁의 호수\n해가 산 너머로 기울자 호수에 두 번째 하늘이 열렸다. 나는 노를 걷고 물결이 잦아들 때까지 기다렸다. 저 멀리 작은 집 창문에 주황빛 불이 들어왔다.\n할머니는 저녁마다 저 불을 켜 두셨다. 길을 잃은 배가 한 척이라도 있을지 모르니까.\n2장 돌아오는 길\n나무 계단을 밟자 익숙한 삐걱임이 났다. 식탁 위에는 아직 따뜻한 차가 두 잔 놓여 있었다.\n어서 오렴. 오늘은 네가 읽어 줄 차례란다.')},'sample')
  set('sample',true)}
  home()
+ const shared=new URL(location.href).searchParams.get('share')
+ if(shared){
+  history.replaceState(null,'','./')
+  try{
+   if(!/^[a-f0-9-]{36}$/.test(shared))throw Error()
+   const cache=await caches.open('sori-inbox'),path='./inbox/'+shared
+   const item=await cache.match(path)
+   await cache.delete(path)
+   const files=(await item.formData()).getAll('books')
+   sheet('공유받은 파일',files.map(f=>'<p>'+esc(f.name)+'</p>').join('')+action('receive','plus','서재에 추가','main'))
+   dialog.querySelector('[data-a=receive]').onclick=e=>{e.stopPropagation();importFiles(files)}
+  }catch{note('공유 파일을 열 수 없습니다. 책 추가에서 선택해 주세요.')}
+ }
 }
 function progress(x){return x.done?100:Math.floor(x.pos/x.rows.length*100)}
 function home(page='home'){
@@ -75,7 +88,7 @@ function reset(){
  worker?.terminate();worker=null;for(let job of pending.values())job.reject(Error('취소됨'));pending.clear();clips.clear()
 }
 function clip(i){
- const key=b.id+'-'+i+'-'+pref.voice
+ const key=clipKey(i)
  if(clips.has(key))return clips.get(key)
  if(!worker){
  worker=new Worker('./voice.js',{type:'module'})
@@ -88,11 +101,57 @@ function clip(i){
  }
  let id=++serial
  const promise=new Promise((resolve,reject)=>{pending.set(id,{resolve,reject});worker.postMessage({id,text:b.rows[i],voice:pref.voice})})
- clips.set(key,promise);if(clips.size>6)clips.delete(clips.keys().next().value)
- promise.catch(()=>clips.delete(key));return promise
+ clips.set(key,promise);if(clips.size>42)clips.delete(clips.keys().next().value)
+ promise.then(blob=>promise.blob=blob,()=>{if(clips.get(key)===promise)clips.delete(key)});return promise
+}
+const clipKey=i=>b.id+'-'+i+'-'+pref.voice
+const buffered=i=>clips.get(clipKey(i))?.blob
+const ahead=30
+let filling=-1
+async function fill(id){
+ if(filling===id)return
+ filling=id
+ try{
+ // Keep only one synthesis in flight, so a seek never waits for the entire queue.
+ let i=b.pos+1
+ while(seq===id&&playing){
+  i=Math.max(i,b.pos+1)
+  const limit=Math.min(b.rows.length,b.pos+ahead+1,chapterStop?(b.chapters[chap()+1]?.[0]??Infinity):Infinity)
+  if(i>=limit)return
+  try{await clip(i++)}catch{return}
+ }
+ }finally{if(filling===id)filling=-1}
+}
+async function bundle(id){
+ const first=b.pos,end=Math.min(first+ahead,b.chapters[chap()+1]?.[0]??b.rows.length)
+ const parts=[await clip(first)]
+ if(id!==seq)return
+ if(first+1<end&&!buffered(first+1)){
+  // Cap the initial wait on slow phones.
+  await Promise.race([clip(first+1).catch(()=>{}),new Promise(r=>setTimeout(r,850))])
+ }
+ if(id!==seq)return
+ for(let i=first+1;i<end&&buffered(i);i++)parts.push(buffered(i))
+ const blob=new Blob(parts,{type:'audio/mpeg'})
+ // All clips use 96 kbps CBR. Use byte fractions to retain sentence bookmarks.
+ let bytes=0,index=0
+ const offsets=parts.map(p=>(bytes+=p.size)/blob.size)
+ audio.ontimeupdate=()=>{
+  if(seq!==id||!audio.duration)return
+  const ratio=audio.currentTime/audio.duration
+  let n=0
+  while(n+1<parts.length&&ratio>=offsets[n])n++
+  if(index!==n){index=n;b.pos=first+n;position();fill(id)}
+ }
+ audio.onended=()=>{
+  if(seq!==id)return
+  b.pos=first+parts.length-1
+  finish()
+ }
+ return blob
 }
 function stop(){
- seq++;playing=false;audio.pause();audio.onended=null;audio.onerror=null
+ seq++;playing=false;audio.pause();audio.onended=null;audio.onerror=null;audio.ontimeupdate=null
  if(speech){speech.onend=null;speech.onerror=null;window.speechSynthesis?.cancel();speech=null}
  if(url){URL.revokeObjectURL(url);url=null}
  status('');refresh()
@@ -123,12 +182,12 @@ async function play(){
  let ready=false
  try{
  status('음성을 만드는 중…')
- const blob=await clip(b.pos);if(id!==seq)return
+ const blob=await bundle(id);if(id!==seq)return
  ready=true
  status('');audio.src=url=URL.createObjectURL(blob);audio.playbackRate=pref.rate
- audio.onended=()=>{if(id===seq)finish()};audio.onerror=()=>{if(id===seq)playbackError()}
+ audio.onerror=()=>{if(id===seq)playbackError()}
  await audio.play()
- if(id===seq&&b.pos+1<b.rows.length)clip(b.pos+1).catch(()=>{})
+ if(id===seq)fill(id)
  }catch(e){if(id!==seq)return;stop();if(e.name==='NotAllowedError'){status('재생을 한 번 더 눌러 주세요.');return}if(ready)return playbackError();reset();sheet('음성을 만들지 못했습니다','<p>연결과 기기 메모리를 확인하거나 기기 음성으로 들어 보세요.</p><small>'+esc(e.message.slice(0,130))+'</small>'+action('voice','volume-2','음성 변경','main'))}
 }
 function playbackError(){
@@ -167,8 +226,9 @@ async function download(end){
  }catch(e){if(token===exporting)sheet('변환 실패','<p>'+esc(e.message)+'</p>')}
 }
 dialog.onclose=()=>{exporting++;if(downloadUrl){URL.revokeObjectURL(downloadUrl);downloadUrl=null}}
-file.onchange=async()=>{
- const files=[...file.files].sort((a,b)=>Number(/\.mbpv2$/i.test(a.name))-Number(/\.mbpv2$/i.test(b.name)))
+file.onchange=()=>importFiles([...file.files])
+async function importFiles(files){
+ files.sort((a,b)=>Number(/\.mbpv2$/i.test(a.name))-Number(/\.mbpv2$/i.test(b.name)))
  file.value='';let messages=[],locations=[]
  sheet('서재에 추가 중','<p id="loading"></p>')
  for(const f of files){
@@ -195,7 +255,17 @@ document.addEventListener('change',e=>{if(e.target.id==='seek')jump(+e.target.va
 document.addEventListener('click',async e=>{
  let target=e.target.closest('[data-a]');if(!target)return
  let [a,v,w]=target.dataset.a.split(':'),x=books.find(x=>x.id===v)
- if(a==='add'){sheet('책 추가','<p>PDF · EPUB · TXT · DOCX · MD · HTML · SRT</p><p>Kindle AZW · AZW3 · MOBI · KFX</p><p class="soft">텍스트가 있는 DRM 없는 파일을 선택하세요. 일부 KFX만 지원합니다. 킨들 읽기 위치는 같은 이름의 .mbpV2를 함께 선택하세요.</p>'+action('browse','folder-open','기기에서 파일 선택','main'));return}
+ if(a==='add'){sheet('책 추가',action('browse','folder-open','기기에서 파일 선택','main')+action('paste','pencil','글 붙여넣기')+'<p class="soft">안드로이드에서는 Chrome으로 소리책을 설치한 뒤 파일 앱에서 공유 → 소리책을 선택해 보세요. 아이폰에서는 파일 선택 → 최근 항목을 이용하세요.</p><p>PDF · EPUB · TXT · DOCX · MD · HTML · SRT</p><p>Kindle AZW · AZW3 · MOBI · KFX</p><p class="soft">DRM 없는 파일만 지원합니다. 일부 KFX는 열리지 않습니다. 킨들 위치는 같은 이름의 .mbpV2를 함께 선택하세요.</p>');return}
+ if(a==='paste'){
+  sheet('글 붙여넣기','<input class="wide" type="text" id="pTitle" maxlength="100" placeholder="제목 (선택)"><textarea id="pText" placeholder="읽을 글을 붙여넣으세요" style="width:100%;height:32vh;padding:12px;margin-top:12px;border-radius:12px;font:inherit"></textarea>'+action('insert','plus','서재에 추가','main'))
+  $('#pText').focus();return
+ }
+ if(a==='insert'){
+  const text=$('#pText').value.trim()
+  if(!text)return $('#pText').focus()
+  const title=$('#pTitle').value.trim()||text.split('\n')[0].slice(0,28)
+  await add({title,author:'',ext:'txt',...split(text)});dialog.close();home();return
+ }
  if(a==='browse'){dialog.close();file.click();return}
  if(['home','settings','marks'].includes(a)){home(a);return}
  if(a==='search'){if($('#query')){$('#query').remove();library()}else{$('#list').insertAdjacentHTML('beforebegin','<input id="query" class="wide" type="search" placeholder="책 제목 또는 저자">');$('#query').oninput=e=>library(e.target.value);$('#query').focus()}return}
